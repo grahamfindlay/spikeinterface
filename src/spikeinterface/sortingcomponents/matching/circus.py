@@ -131,6 +131,11 @@ class CircusOMPPeeler(BaseTemplateMatching):
             Size of the window around a spike, in template widths. A pass selects at most one spike per
             window, and each selection re-fits the spikes already selected in its window that share a
             channel with it. With 0, each selection re-fits all spikes selected so far
+        select_within_bounds : bool, default: False
+            If True, a template is selected only where its amplitude estimate is over the larger of 0.25
+            and its lower amplitude bound. If False, it is selected wherever the estimate is over 0.25,
+            and the bounds only decide when the matching stops and which spikes are returned; spikes
+            selected under the lower bound are then re-fitted with the others but not returned
         ignore_inds : list
             List of template indices to ignore during the matching
         precomputed : dict | None
@@ -168,6 +173,7 @@ class CircusOMPPeeler(BaseTemplateMatching):
         rank=5,
         ignore_inds=[],
         vicinity=2,
+        select_within_bounds=False,
         precomputed=None,
         engine="numpy",
         shared_memory=True,
@@ -183,6 +189,7 @@ class CircusOMPPeeler(BaseTemplateMatching):
         self.shared_memory = shared_memory
         self.sampling_frequency = recording.get_sampling_frequency()
         self.vicinity = vicinity * self.num_samples
+        self.select_within_bounds = select_within_bounds
         assert engine in ["numpy", "torch", "auto"], "engine should be numpy, torch or auto"
         if engine == "auto":
             if HAVE_TORCH:
@@ -361,6 +368,13 @@ class CircusOMPPeeler(BaseTemplateMatching):
             min_amplitude = min_amplitude[:, np.newaxis]
             max_amplitude = max_amplitude[:, np.newaxis]
 
+        if not self.select_within_bounds:
+            selection_threshold = 0.25
+        elif np.ndim(min_amplitude) == 0:
+            selection_threshold = max(0.25, min_amplitude)
+        else:
+            selection_threshold = np.maximum(0.25, min_amplitude[:, 0])
+
         if self.engine == "torch":
             blank = np.zeros((neighbor_window, self.num_channels), dtype=np.float32)
             traces = np.vstack((blank, traces, blank))
@@ -426,7 +440,10 @@ class CircusOMPPeeler(BaseTemplateMatching):
             products = np.take_along_axis(scalar_products, best_cluster_inds, axis=0)
 
             result = ndimage.maximum_filter(products[0], size=self.vicinity, mode="constant", cval=0)
-            cond_1 = products[0] / self.norms[best_cluster_inds[0]] > 0.25
+            if np.ndim(selection_threshold) == 0:
+                cond_1 = products[0] / self.norms[best_cluster_inds[0]] > selection_threshold
+            else:
+                cond_1 = products[0] / self.norms[best_cluster_inds[0]] > selection_threshold[best_cluster_inds[0]]
             cond_2 = np.abs(products[0] - result) < 1e-9
             peak_indices = np.flatnonzero(cond_1 * cond_2)
 

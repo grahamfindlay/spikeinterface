@@ -159,3 +159,45 @@ if __name__ == "__main__":
     # method = "kilosort-matching"
 
     test_find_spikes_from_templates(method, sorting_analyzer)
+
+
+def test_circus_omp_select_within_bounds():
+    # a spike at 0.4 of its template, 12 samples after a full-size spike of another unit: with a lower bound
+    # of 0.6, the default selection holds the small spike, which is not returned but takes its share of the
+    # overlap; selecting within the bounds leaves it out, and the large spike's amplitude takes the overlap
+    sampling_frequency, nbefore, num_samples, num_channels = 30000.0, 20, 60, 4
+    t = np.arange(num_samples) - nbefore
+    templates_array = np.zeros((2, num_samples, num_channels), dtype=np.float32)
+    for unit in range(2):
+        width = 3 + 1.5 * unit
+        waveform = -np.exp(-0.5 * (t / width) ** 2) + 0.4 * np.exp(-0.5 * ((t - 2.5 * width) / (2 * width)) ** 2)
+        profile = np.exp(-0.5 * ((np.arange(num_channels) - 1.5 * unit) / 1.5) ** 2)
+        templates_array[unit] = 10 * np.outer(waveform, profile)
+
+    traces = np.zeros((400, num_channels), dtype=np.float32)
+    traces[150 - nbefore : 150 - nbefore + num_samples] += templates_array[0]
+    traces[162 - nbefore : 162 - nbefore + num_samples] += 0.4 * templates_array[1]
+    recording = NumpyRecording([traces], sampling_frequency)
+    templates = Templates(
+        templates_array, sampling_frequency, nbefore, channel_ids=recording.channel_ids, unit_ids=np.arange(2)
+    )
+
+    def match(lower, select_within_bounds):
+        method_kwargs = dict(amplitudes=[lower, np.inf], select_within_bounds=select_within_bounds)
+        return find_spikes_from_templates(
+            recording, templates, method="circus-omp", method_kwargs=method_kwargs, job_kwargs=dict(n_jobs=1)
+        )
+
+    for select_within_bounds in (False, True):
+        spikes = match(0.2, select_within_bounds)
+        assert spikes["cluster_index"].tolist() == [0, 1]
+        assert spikes["sample_index"].tolist() == [150, 162]
+        assert np.allclose(spikes["amplitude"], [1, 0.4], atol=0.01)
+
+    held = match(0.6, False)
+    assert held["cluster_index"].tolist() == [0] and held["sample_index"].tolist() == [150]
+    assert np.isclose(held["amplitude"][0], 1, atol=0.01)
+
+    within = match(0.6, True)
+    assert within["cluster_index"].tolist() == [0] and within["sample_index"].tolist() == [150]
+    assert abs(within["amplitude"][0] - 1) > 0.1
