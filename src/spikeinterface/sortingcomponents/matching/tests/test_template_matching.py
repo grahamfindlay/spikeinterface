@@ -201,3 +201,33 @@ def test_circus_omp_select_within_bounds():
     within = match(0.6, True)
     assert within["cluster_index"].tolist() == [0] and within["sample_index"].tolist() == [150]
     assert abs(within["amplitude"][0] - 1) > 0.1
+
+
+def test_circus_omp_select_within_bounds_unblocked():
+    # a spike at 0.5 of a large template, and 30 samples later a full-size spike of a small template on other
+    # channels, whose scalar product is smaller than the large spike's: with a lower bound of 0.6 the large spike
+    # cannot be selected, and checked after the peak search it stays the largest peak within the vicinity and
+    # hides the small spike; selecting within the bounds leaves the large template out of the peak search
+    sampling_frequency, nbefore, num_samples, num_channels = 30000.0, 20, 60, 8
+    t = np.arange(num_samples) - nbefore
+    waveform = -np.exp(-0.5 * (t / 3) ** 2) + 0.4 * np.exp(-0.5 * ((t - 7.5) / 6) ** 2)
+    templates_array = np.zeros((2, num_samples, num_channels), dtype=np.float32)
+    templates_array[0, :, :4] = 30 * waveform[:, np.newaxis]
+    templates_array[1, :, 5:] = 10 * waveform[:, np.newaxis]
+
+    traces = np.zeros((400, num_channels), dtype=np.float32)
+    traces[150 - nbefore : 150 - nbefore + num_samples] += 0.5 * templates_array[0]
+    traces[180 - nbefore : 180 - nbefore + num_samples] += templates_array[1]
+    recording = NumpyRecording([traces], sampling_frequency)
+    templates = Templates(
+        templates_array, sampling_frequency, nbefore, channel_ids=recording.channel_ids, unit_ids=np.arange(2)
+    )
+
+    for select_within_bounds in (False, True):
+        method_kwargs = dict(amplitudes=[0.6, np.inf], select_within_bounds=select_within_bounds)
+        spikes = find_spikes_from_templates(
+            recording, templates, method="circus-omp", method_kwargs=method_kwargs, job_kwargs=dict(n_jobs=1)
+        )
+        assert spikes["cluster_index"].tolist() == [1]
+        assert spikes["sample_index"].tolist() == [180]
+        assert np.isclose(spikes["amplitude"][0], 1, atol=0.01)

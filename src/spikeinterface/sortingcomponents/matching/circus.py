@@ -133,9 +133,12 @@ class CircusOMPPeeler(BaseTemplateMatching):
             channel with it. With 0, each selection re-fits all spikes selected so far
         select_within_bounds : bool, default: False
             If True, a template is selected only where its amplitude estimate is over the larger of 0.25
-            and its lower amplitude bound. If False, it is selected wherever the estimate is over 0.25,
-            and the bounds only decide when the matching stops and which spikes are returned; spikes
-            selected under the lower bound are then re-fitted with the others but not returned
+            and its lower amplitude bound, and templates under that threshold are left out before the best
+            template at each sample and the peaks within the vicinity are picked, so a peak that cannot be
+            selected does not hide the peaks near it. If False, the best template and the peaks are picked
+            first and then kept where the estimate is over 0.25; the bounds only decide when the matching
+            stops and which spikes are returned, and spikes selected under the lower bound are re-fitted
+            with the others but not returned
         ignore_inds : list
             List of template indices to ignore during the matching
         precomputed : dict | None
@@ -374,6 +377,8 @@ class CircusOMPPeeler(BaseTemplateMatching):
             selection_threshold = max(0.25, min_amplitude)
         else:
             selection_threshold = np.maximum(0.25, min_amplitude[:, 0])
+        if self.select_within_bounds:
+            selection_sps = (np.broadcast_to(selection_threshold, self.norms.shape) * self.norms)[:, np.newaxis]
 
         if self.engine == "torch":
             blank = np.zeros((neighbor_window, self.num_channels), dtype=np.float32)
@@ -436,8 +441,13 @@ class CircusOMPPeeler(BaseTemplateMatching):
 
         while do_loop:
 
-            best_cluster_inds = np.argmax(scalar_products, axis=0, keepdims=True)
-            products = np.take_along_axis(scalar_products, best_cluster_inds, axis=0)
+            if self.select_within_bounds:
+                eligible = np.where(scalar_products > selection_sps, scalar_products, np.float32(0))
+                best_cluster_inds = np.argmax(eligible, axis=0, keepdims=True)
+                products = np.take_along_axis(eligible, best_cluster_inds, axis=0)
+            else:
+                best_cluster_inds = np.argmax(scalar_products, axis=0, keepdims=True)
+                products = np.take_along_axis(scalar_products, best_cluster_inds, axis=0)
 
             result = ndimage.maximum_filter(products[0], size=self.vicinity, mode="constant", cval=0)
             if np.ndim(selection_threshold) == 0:
